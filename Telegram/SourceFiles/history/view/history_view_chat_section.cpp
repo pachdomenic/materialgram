@@ -1467,6 +1467,22 @@ Data::ForumTopic *ChatWidget::resolvedTopic() {
 	return forum->enforceTopicFor(rootId);
 }
 
+bool ChatWidget::monoforumReplyMissing() const {
+	const auto channel = _peer->asChannel();
+	if (mode() != Mode::History
+		|| !channel
+		|| !channel->amMonoforumAdmin()
+		|| channel->monoforumDisabled()) {
+		return false;
+	}
+	const auto reply = _composeControls->replyingToMessage();
+	return !reply.messageId || (reply.messageId.peer != _peer->id);
+}
+
+bool ChatWidget::monoforumReplyRequired() const {
+	return !_composeControls->isEditingMessage() && monoforumReplyMissing();
+}
+
 void ChatWidget::refreshCanSendMessages() {
 	_canSendMessagesLifetime.destroy();
 	const auto apply = [=](bool can) {
@@ -1633,11 +1649,12 @@ void ChatWidget::setupComposeControls() {
 		listCancelRequest();
 	}, lifetime());
 
+	// Ends in ~ListWidget, before a child popup's close refocuses the field.
 	_composeControls->focusedValue(
 	) | rpl::skip(1) | rpl::filter(rpl::mappers::_1) | rpl::on_next([=] {
 		_inner->clearTextSelection();
 		_inner->hideElementOverlay();
-	}, lifetime());
+	}, _inner->lifetime());
 
 	_composeControls->replyingToMessageValue(
 	) | rpl::skip(1) | rpl::on_next([=](FullReplyTo) {
@@ -2492,7 +2509,20 @@ void ChatWidget::supportInsertText(const QString &text) {
 }
 
 void ChatWidget::supportShareContact(Support::Contact contact) {
-	supportInsertText(contact.comment);
+	const auto field = _composeControls->fieldForMention();
+	const auto undoOnClose = !contact.comment.isEmpty()
+		|| !field
+		|| field->textCursor().hasSelection();
+	if (contact.comment.isEmpty() || !field) {
+		supportInsertText(contact.comment);
+	} else {
+		field->setFocus();
+		auto cursor = field->textCursor();
+		cursor.beginEditBlock();
+		cursor.insertText(contact.comment);
+		cursor.endEditBlock();
+		field->ensureCursorVisible();
+	}
 	contact.comment = _composeControls->fieldLastText();
 
 	const auto submit = [=](Qt::KeyboardModifiers modifiers) {
@@ -2514,10 +2544,12 @@ void ChatWidget::supportShareContact(Support::Contact contact) {
 		_history,
 		contact,
 		crl::guard(this, submit)));
-	box->boxClosing(
-	) | rpl::on_next([=] {
-		_composeControls->undoFieldChange();
-	}, lifetime());
+	if (undoOnClose) {
+		box->boxClosing(
+		) | rpl::on_next([=] {
+			_composeControls->undoFieldChange();
+		}, lifetime());
+	}
 }
 
 void ChatWidget::sendRichDraft(
@@ -3970,8 +4002,9 @@ void ChatWidget::showAtPosition(
 	}
 	_lastShownAt = position.fullId;
 	controller()->setActiveChatEntry(activeChat());
-	const auto ignore = _repliesRootId
-		&& (position.fullId.msg == _repliesRootId);
+	const auto ignore = params.silentMissingMessage
+		|| (_repliesRootId
+			&& (position.fullId.msg == _repliesRootId));
 	_inner->showAtPosition(
 		position,
 		params,
@@ -3985,7 +4018,8 @@ void ChatWidget::updateAdaptiveLayout() {
 }
 
 Dialogs::RowDescriptor ChatWidget::activeChat() const {
-	const auto messageId = _lastShownAt
+	// Min, Max and Unread positions have no peer and name no message.
+	const auto messageId = _lastShownAt.peer
 		? _lastShownAt
 		: FullMsgId(_peer->id, ShowAtUnreadMsgId);
 	if (_sublist) {
@@ -4497,6 +4531,7 @@ void ChatWidget::restoreState(not_null<ChatMemento*> memento) {
 			Window::SectionShow::Way::Forward,
 			anim::type::instant);
 		params.highlight = memento->highlight();
+		params.silentMissingMessage = memento->silentMissingMessage();
 		showAtPosition(Data::MessagePosition{
 			.fullId = ResolveHighlightId(_history, highlight),
 			.date = TimeId(0),
