@@ -604,7 +604,7 @@ void DeletedWidget::listOpenDocument(
 }
 
 void DeletedWidget::listPaintEmpty(
-	Painter &p,
+	QPainter &p,
 	const Ui::ChatPaintContext &context) {
 }
 

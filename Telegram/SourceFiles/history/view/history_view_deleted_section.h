@@ -122,7 +122,7 @@ public:
 		FullMsgId context,
 		bool showInMediaView) override;
 	void listPaintEmpty(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatPaintContext &context) override;
 	QString listElementAuthorRank(not_null<const Element*> view) override;
 	bool listElementHideTopicButton(not_null<const Element*> view) override;

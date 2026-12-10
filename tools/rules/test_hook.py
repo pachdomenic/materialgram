@@ -36,6 +36,22 @@ def run(payload):
 
 
 class EditHook(unittest.TestCase):
+    def test_qtimer_requires_base_timer(self):
+        for source in ("QTimer timer;", "QTimer::singleShot(0, callback);",
+                "#include <QtCore/QTimer>", '#include "QtCore/QTimer"'):
+            with self.subTest(source=source):
+                code, why = edit(source)
+                self.assertEqual(code, 2, why)
+                self.assertIn("use base::Timer from base/timer.h", why)
+
+    def test_qtimer_mentions_and_other_types_pass(self):
+        source = ('auto name = R"(QTimer)";\n'
+            'auto message = "QTimer";\n'
+            '// #include "QTimer"\n'
+            'QTimerEvent *event;\n'
+            'base::Timer timer;\n')
+        self.assertEqual(edit(source)[0], 0)
+
     def test_one_line_comment_passes(self):
         self.assertEqual(edit("// the server rejects more\n++count;\n")[0], 0)
 
@@ -146,6 +162,7 @@ class CallLayoutFix(unittest.TestCase):
     def test_fix_orders_whole_include_groups_and_preserves_crlf(self):
         original = (
             b'#include "panel.h"\r\n\r\n'
+            b'#include <QtGui/QScreen>\r\n'
             b'#include "data/data_user.h"\r\n'
             b'#include "styles/style_panel.h"\r\n'
             b'#include "data/stickers/z.h"\r\n'
@@ -164,8 +181,9 @@ class CallLayoutFix(unittest.TestCase):
             b'#include "data/stickers/a.h" // needed by the panel\r\n'
             b'#include "data/stickers/z.h"\r\n'
             b'#include "data/data_user.h"\r\n\r\n'
-            b'#include "styles/style_panel.h"\r\n'
+            b'#include "styles/style_panel.h"\r\n\r\n'
             b'#include <QtCore/QtMath>\r\n'
+            b'#include <QtGui/QScreen>\r\n'
             b'// Keep this group separate.\r\n'
             b'#include "a.h"\r\n'
             b'#if FEATURE\r\n'
@@ -254,8 +272,7 @@ class CallLayoutFix(unittest.TestCase):
         original = (b"void setup() {\r\n\tbind(\r\n\t\t[=](\r\n"
             b"\t\t\tint value) {\r\n\t\t\tuse(value);\r\n\t\t},\r\n"
             b"\t\tstate);\r\n}\r\n")
-        expected = (b"void setup() {\r\n\tbind(\r\n"
-            b"\t\t[=](int value) { use(value); },\r\n\t\tstate);\r\n}\r\n")
+        expected = b"void setup() {\r\n\tbind([=](int value) { use(value); }, state);\r\n}\r\n"
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "setup.cpp"
             path.write_bytes(original)
@@ -356,8 +373,72 @@ class StagedHook(unittest.TestCase):
         self.repo.folder.cleanup()
 
     def stage(self, files):
-        self.repo.put(files)
+        headers = {name[:-4] + ".h": "" for name in files
+            if name.endswith(".cpp")
+            and not Path(self.repo.path, name[:-4] + ".h").exists()}
+        self.repo.put({**headers, **files})
         return self.repo.staged()
+
+    def test_new_cpp_requires_header_in_index(self):
+        name = "new file.cpp"
+        Path(self.repo.path, "new file.h").touch()
+        self.repo.put({name: ""})
+        code, why = self.repo.staged()
+        self.assertEqual(code, 1)
+        self.assertIn("new file.cpp: Stage the matching header new file.h.", why)
+        self.repo.git("add", "new file.h")
+        self.assertEqual(self.repo.staged(), (0, ""))
+
+    def test_existing_header_can_pair_with_new_cpp(self):
+        self.repo.commit({"paired.h": ""})
+        self.repo.put({"paired.cpp": ""})
+        self.assertEqual(self.repo.staged(), (0, ""))
+
+    def test_deleting_header_cannot_leave_cpp_behind(self):
+        self.repo.commit({"paired.cpp": "", "paired.h": ""})
+        self.repo.git("rm", "paired.h")
+        code, why = self.repo.staged()
+        self.assertEqual(code, 1)
+        self.assertIn("paired.cpp: Stage the matching header paired.h.", why)
+        self.repo.git("rm", "paired.cpp")
+        self.assertEqual(self.repo.staged(), (0, ""))
+
+    def test_renaming_cpp_requires_header_at_new_path(self):
+        self.repo.commit({"paired.cpp": "", "paired.h": ""})
+        self.repo.git("mv", "paired.cpp", "moved.cpp")
+        code, why = self.repo.staged()
+        self.assertEqual(code, 1)
+        self.assertIn("moved.cpp: Stage the matching header moved.h.", why)
+        self.repo.git("mv", "paired.h", "moved.h")
+        self.assertEqual(self.repo.staged(), (0, ""))
+
+    def test_platform_cpp_may_be_unpaired(self):
+        self.repo.put({
+            "integration_win.cpp": "",
+            "platform/linux/integration.cpp": "",
+        })
+        self.assertEqual(self.repo.staged(), (0, ""))
+
+    def test_qt_include_inserted_between_project_headers(self):
+        first = '#include "ui/widgets/popup_menu.h"\n'
+        second = '#include "ui/delayed_activation.h"\n'
+        qt = '#include <QtGui/QScreen>\n'
+        self.repo.commit({"a.cpp": first + second})
+        code, why = self.stage({"a.cpp": first + "\n" + qt + second})
+        self.assertEqual(code, 1, why)
+        self.assertIn("Sort the include block", why)
+        code, why = self.stage({"a.cpp": first + second + "\n" + qt})
+        self.assertEqual(code, 0, why)
+
+    def test_declaration_before_function_definition(self):
+        source = ("namespace {\nconstexpr auto kDelay = 450;\n\n"
+            "[[nodiscard]] bool ready() { return true; }\n}\n")
+        code, why = self.stage({"a.cpp": source})
+        self.assertEqual(code, 0, why)
+        self.repo.commit({"a.cpp": source})
+        code, why = self.stage({"a.cpp": source.replace(";\n\n", ";\n")})
+        self.assertEqual(code, 1, why)
+        self.assertIn("a.cpp:3: Add an empty line", why)
 
     def test_short_single_argument_call_fits_with_prefix_and_suffix(self):
         call = "tr::lng_settings_interface_style_modern("
@@ -378,6 +459,26 @@ class StagedHook(unittest.TestCase):
         code, why = self.stage({"a.cpp": source + "void next() {}\n"})
         self.assertEqual(code, 0, why)
 
+    def test_compact_argument_list_respects_width_and_comments(self):
+        from cpp_layout import join_short_argument_lists, layout_errors
+        prefix = b"\treturn call("
+        suffix = b", value);"
+        name = b"x" * (78 - len(prefix.expandtabs(4) + suffix))
+        for extra in (b"", b"x"):
+            arg = name + extra
+            wrapped = prefix + b"\r\n\t\t" + arg + b",\r\n\t\tvalue);\r\n"
+            compact = prefix + arg + suffix + b"\r\n"
+            body = b"int run() {\r\n" + wrapped + b"}\r\n"
+            expected = body if extra else body.replace(wrapped, compact)
+            self.assertEqual(join_short_argument_lists(body), expected)
+            self.assertEqual(join_short_argument_lists(expected), expected)
+            self.assertEqual(bool(list(layout_errors(body, [3]))), not extra)
+        for gap in (b", // reason\n", b", /* reason */\n"):
+            body = b"void f() {\n\tcall(first" + gap + b"\t\tsecond);\n}\n"
+            self.assertEqual(join_short_argument_lists(body), body)
+        body = b"void f() {\n\touter(\n\t\tinner(\n\t\t\ta,\n\t\t\tb),\n\t\tc);\n}\n"
+        self.assertEqual(join_short_argument_lists(body), b"void f() {\n\touter(inner(a, b), c);\n}\n")
+
     def test_single_multiline_designated_initializer_braces(self):
         packed = "Widget make() {\n\treturn { .widget = makeWidget(\n\t\t1,\n\t\t2) };\n}\n"
         self.repo.commit({"a.cpp": packed})
@@ -388,9 +489,7 @@ class StagedHook(unittest.TestCase):
             self.assertIn(f"a.cpp:{line}: {message}", why)
         expanded = ("Widget make() {\n"
             "\treturn {\n"
-            "\t\t.widget = makeWidget(\n"
-            "\t\t\t3,\n"
-            "\t\t\t2),\n"
+            "\t\t.widget = makeWidget(3, 2),\n"
             "\t};\n"
             "}\n")
         inline = "Widget other() {\n\treturn { .widget = makeWidget(3, 2) };\n}\n"
@@ -418,6 +517,21 @@ class StagedHook(unittest.TestCase):
         self.assertIn(".style", why)
         self.assertIn("st::sharePreviewInset", why)
 
+    def test_widget_paint_handler(self):
+        path = "Telegram/SourceFiles/ui/widget.cpp"
+        for capture in ("[=]", "[&]()", "[this]() mutable"):
+            source = ("void subscribe() {\n"
+                "\tw->paintRequest(\n"
+                f"\t) | rpl::on_next({capture} {{\n"
+                "\t\tpaint();\n\t}, w->lifetime());\n}\n")
+            code, why = self.stage({path: source})
+            self.assertEqual(code, 1, why)
+            self.assertIn("Use paintOn", why)
+        code, why = self.stage({path: source.replace(capture, "[=](QRect rect)")})
+        self.assertNotIn("Use paintOn", why)
+        code, why = self.stage({path: source.replace("w->lifetime()", "other->lifetime()")})
+        self.assertNotIn("Use paintOn", why)
+
     def test_drop_shadow_effect(self):
         path = "Telegram/SourceFiles/platform/linux/panel.cpp"
         source = ("#include <QtWidgets/QGraphicsDropShadowEffect>\n"
@@ -429,6 +543,27 @@ class StagedHook(unittest.TestCase):
         self.assertIn("Ui::BoxShadow", why)
         code, why = self.stage({path: 'auto text = "QGraphicsDropShadowEffect";\n'})
         self.assertEqual(code, 0, why)
+
+    def test_qt_style_aliases(self):
+        path = "Telegram/SourceFiles/ui/panel.cpp"
+        valid = ("void setup() {\n"
+            "\tuse(Qt::AlignLeft, Qt::WaitCursor);\n"
+            "\tuse(style::al_left, style::cur_pointer);\n"
+            '\tuse("Qt::AlignCenter");\n'
+            "}\n")
+        code, why = self.stage({path: valid})
+        self.assertEqual(code, 0, why)
+        source = valid.replace("}\n", (
+            "\tQt::Alignment align = Qt::AlignCenter;\n"
+            "\tQt::CursorShape cursor = Qt::PointingHandCursor;\n"
+            "\tuse(Qt::AlignLeading | Qt::TextWordWrap\n"
+            "\t\t| (Qt::AlignVCenter));\n"
+            "\tuse(::Qt::AlignmentFlag::AlignJustify);\n}\n"))
+        code, why = self.stage({path: source})
+        self.assertEqual(code, 1, why)
+        for alias in ("align", "al_center", "cursor", "cur_pointer",
+                "al_left", "al_justify"):
+            self.assertIn(f"Use style::{alias} ", why)
 
     def test_native_tooltip_calls(self):
         path = "Telegram/SourceFiles/ui/panel.cpp"
@@ -444,7 +579,7 @@ class StagedHook(unittest.TestCase):
 
         self.repo.commit({path: source})
         code, why = self.stage({
-            path: source + 'auto sample = "button->setToolTip(text)";\n'
+            path: source + 'auto sample = "button->setToolTip(text)";\n\n'
                 + "void show() {\n\tUi::InstallTooltip(button, callback);\n}\n",
             "Telegram/SourceFiles/platform/linux/tray.cpp": source,
             "Telegram/SourceFiles/ui/panel_linux.cpp": source,
@@ -671,6 +806,37 @@ class StagedHook(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("a.cpp:2: qMax is banned -- write std::max", why)
 
+    def test_middle_dot_checks_added_lines_in_the_index(self):
+        original = 'auto old = u"\u00B7";\n'
+        literal = 'auto added = u"\u00B7";\n'
+        escaped = 'auto added = u"\\u00B7";\n'
+        self.repo.commit({"a.cpp": original})
+        self.repo.put({"a.cpp": original + literal})
+        (Path(self.repo.path) / "a.cpp").write_text(original + escaped)
+        code, why = self.repo.staged()
+        self.assertEqual(code, 1, why)
+        self.assertIn(r"a.cpp:2: Replace literal U+00B7 with \u00B7", why)
+        self.repo.git("add", "a.cpp")
+        code, why = self.repo.staged()
+        self.assertEqual(code, 0, why)
+
+    def test_qtimer_checks_only_added_lines_in_the_index(self):
+        name = "a.cpp"
+        original = "QTimer legacy;\n"
+        self.repo.commit({name: original})
+        self.repo.put({name: original + "QTimer added;\n"})
+        path = Path(self.repo.path) / name
+        path.write_text(original + "base::Timer added;\n")
+        code, why = self.repo.staged()
+        self.assertEqual(code, 1, why)
+        self.assertIn("a.cpp:2: QTimer is banned -- use base::Timer", why)
+        self.assertNotIn("a.cpp:1:", why)
+
+        self.repo.put({name: original + "base::Timer added;\n"})
+        path.write_text(original + "QTimer added;\n")
+        code, why = self.repo.staged()
+        self.assertEqual(code, 0, why)
+
     def test_harness_is_exempt_from_comment_rules(self):
         code, why = self.stage({"Telegram/SourceFiles/test/t.cpp":
             "// a\n// b\n// c\n// d\nint t() {\n\treturn 1;\n}\n"})
@@ -690,6 +856,15 @@ class StagedHook(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("a.cpp:1: 79 columns (limit 78, tab width 4)", why)
 
+    def test_blank_line_before_class_close(self):
+        source = "struct Point { int x; };\nclass Grid {\nprivate:\n\tint x;\n\n};\n"
+        code, why = self.stage({"grid.h": source})
+        self.assertEqual(code, 0, why)
+        self.repo.commit({"grid.h": source})
+        code, why = self.stage({"grid.h": source.replace("\n\n", "\n")})
+        self.assertEqual(code, 1)
+        self.assertIn("grid.h:5: Add an empty line", why)
+
     def test_only_staged_changes_count(self):
         long_line = "x" * 79 + "\n"
         self.repo.commit({"a.cpp": long_line + "int a;\n"})
@@ -707,13 +882,13 @@ class StagedHook(unittest.TestCase):
 
     def test_multiline_call_requires_first_argument_on_next_line(self):
         code, why = self.stage({"a.cpp":
-            "void draw() {\n\tAppendArc(path,\n\t\tcenter,\n\t\tradius);\n}\n"})
+            "void draw() {\n\tAppendArc(path,\n\t\tcenterOfTheCurrentlySelectedRectangle,\n\t\tradiusOfTheCurrentlySelectedRectangle);\n}\n"})
         self.assertEqual(code, 1)
         self.assertIn("a.cpp:2: Put each argument of the multiline call", why)
 
     def test_multiline_call_rejects_later_arguments_on_same_line(self):
         code, why = self.stage({"a.cpp":
-            "void draw() {\n\tAppendArc(\n\t\tpath,\n\t\tcenter, radius);\n}\n"})
+            "void draw() {\n\tAppendArc(\n\t\tpath,\n\t\tcenterOfTheCurrentlySelectedRectangle, radiusOfTheCurrentlySelectedRectangle);\n}\n"})
         self.assertEqual(code, 1)
         self.assertIn("a.cpp:4: Put each argument of the multiline call", why)
 
@@ -786,7 +961,8 @@ class StagedHook(unittest.TestCase):
         path.write_bytes(broken)
         subprocess.run([sys.executable, CPP_LAYOUT, "--fix", str(path)],
                        check=True)
-        self.assertEqual(path.read_bytes(), expected)
+        self.assertEqual(path.read_bytes(), expected.replace(
+            b"make(\n\t\t\t\tkey,\n\t\t\t\tvalue)", b"make(key, value)"))
 
     def test_nested_field_of_braced_argument_keeps_its_own_indent(self):
         source = ("void send() {\n"
@@ -821,7 +997,7 @@ class StagedHook(unittest.TestCase):
 
     def test_call_layout_understands_nested_cpp_syntax(self):
         code, why = self.stage({"a.cpp": "void declare(int first,\n"
-            "\tint second);\n"
+            "\tint second);\n\n"
             "void draw() {\n"
             "\tAppendArc(\n"
             "\t\tpath,\n"
@@ -858,10 +1034,7 @@ class StagedHook(unittest.TestCase):
 
     def test_call_layout_allows_expanded_or_multiline_single_arguments(self):
         code, why = self.stage({"a.cpp": "void send() {\n"
-            "\t_api.request(Request(\n"
-            "\t\tpeer,\n"
-            "\t\tflags\n"
-            "\t)).done([=] {\n"
+            "\t_api.request(Request(peer, flags)).done([=] {\n"
             "\t\tfinish();\n"
             "\t\tnotify();\n"
             "\t}).fail(\n"
@@ -957,7 +1130,7 @@ class StagedHook(unittest.TestCase):
         self.assertEqual(code, 0, why)
         code, why = self.stage({"a.cpp": original.replace("270.", "360.")})
         self.assertEqual(code, 1)
-        self.assertIn("a.cpp:2: Put each argument of the multiline call", why)
+        self.assertIn("a.cpp:2: Keep the call on one line when it fits.", why)
 
     def test_enumerate_accepts_two_inline_lambda_branches(self):
         code, why = self.stage({"a.cpp": "void paint() {\n"
@@ -1010,7 +1183,7 @@ class StagedHook(unittest.TestCase):
             "\t\tfail();\n"
             "\t});\n}\n"})
         self.assertEqual(code, 1)
-        self.assertIn("a.cpp:3: Put each argument of the multiline call", why)
+        self.assertIn("a.cpp:3: Keep the call on one line when it fits.", why)
         self.assertNotIn("a.cpp:2:", why)
 
     def test_match_with_named_handler_checks_argument_layout(self):
@@ -1085,11 +1258,10 @@ class StagedHook(unittest.TestCase):
             "\tAppendArc(path, { x, y }, radius,\n\t\t180., 270.);\n}\n"})
         with self.assertRaises(subprocess.CalledProcessError) as failure:
             self.repo.git("commit", "-m", "Packed call")
-        self.assertIn("a.cpp:2: Put each argument of the multiline call",
+        self.assertIn("a.cpp:2: Keep the call on one line when it fits.",
             failure.exception.stderr)
-        self.repo.put({"a.cpp": "void draw() {\n\tAppendArc(\n"
-            "\t\tpath,\n\t\t{ x, y },\n\t\tradius,\n\t\t180.,\n\t\t270.);\n}\n"})
-        self.repo.git("commit", "-m", "Expanded call")
+        self.repo.put({"a.cpp": "void draw() {\n\tAppendArc(path, { x, y }, radius, 180., 270.);\n}\n"})
+        self.repo.git("commit", "-m", "Compact call")
 
     def test_logical_operators_start_continuation_lines(self):
         code, why = self.stage({"logic.cpp": "bool both() {\n"
@@ -1119,7 +1291,7 @@ class StagedHook(unittest.TestCase):
     def test_logical_layout_allows_leading_operators_and_other_tokens(self):
         code, why = self.stage({"logic.cpp": "bool both(Value &&\n\t\ta) {\n"
             "\treturn a\n\t\t&& b\n\t\t|| c;\n}\n"
-            'auto raw = R"(a &&\nb)";\n'
+            'auto raw = R"(a &&\nb)";\n\n'
             "bool enabled() {\n\treturn a && // kept with its comment\n"
             "\t\tb;\n}\n"
             "bool configured() {\n\treturn a &&\n#if FLAG\n"
@@ -1269,8 +1441,10 @@ class ClangTidyHook(unittest.TestCase):
             STYLECHECK_DB=str(database))
         declarations = ("int add(int value);\nint make(int x, int y);\n\n"
             "int preview() {\n")
-        packed = declarations + "\treturn add(make(\n\t\t1,\n\t\t2));\n}\n"
-        split = declarations + "\treturn add(\n\t\tmake(\n\t\t\t1,\n\t\t\t2));\n}\n"
+        first = "1234567890 + 1234567890 + 1234567890"
+        second = "1234567890 - 1234567890 - 1234567892"
+        packed = declarations + f"\treturn add(make(\n\t\t{first},\n\t\t{second}));\n}}\n"
+        split = declarations + f"\treturn add(\n\t\tmake(\n\t\t\t{first},\n\t\t\t{second}));\n}}\n"
         repo.commit({name: split})
         repo.put({name: packed})
         source.write_text(split)
@@ -1448,11 +1622,11 @@ class CommitMsgHook(unittest.TestCase):
         (root / name).write_text("after\n")
         repo.put({"ordinary.txt": "after\n"})
         repo.git("commit", "-qm", "Improved ordinary file.")
-        repo.put({"a.cpp": "x" * 79 + "\n"})
+        repo.put({"a.cpp": "x" * 79 + "\n", "a.h": ""})
         with self.assertRaises(subprocess.CalledProcessError) as failure:
             repo.git("commit", "-qm", "Added line to source.")
         self.assertIn("79 columns", failure.exception.stderr)
-        repo.git("rm", "--cached", "--force", "a.cpp")
+        repo.git("rm", "--cached", "--force", "a.cpp", "a.h")
 
         repo.git("add", name)
         with self.assertRaises(subprocess.CalledProcessError) as failure:

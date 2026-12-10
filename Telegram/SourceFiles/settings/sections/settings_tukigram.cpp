@@ -194,7 +194,7 @@ void DeletedPreview::updateHeight(int width) {
 }
 
 void DeletedPreview::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto clip = e->rect();
 
 	p.setClipRect(clip);
@@ -398,7 +398,7 @@ void BubbleRadiusPreview::updateGeometries(int width) {
 }
 
 void BubbleRadiusPreview::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto clip = e->rect();
 
 	p.setClipRect(clip);
@@ -455,7 +455,8 @@ void BubbleRadiusPreview::paintEvent(QPaintEvent *e) {
 		}
 		p.setFont(st::msgDateFont);
 		p.setPen(st.msgDateFg);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			dateRight - st::msgDateFont->width(bubble.time),
 			infoBottom - st::msgDateFont->height,
 			width(),

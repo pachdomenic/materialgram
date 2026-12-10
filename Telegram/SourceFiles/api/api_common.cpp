@@ -34,6 +34,10 @@ MTPSuggestedPost SuggestToMTP(SuggestOptions suggest) {
 		: MTPSuggestedPost();
 }
 
+bool SendOptions::sendSilent() const {
+	return silent ? *silent : Core::App().settings().sendSilentByDefault();
+}
+
 SendAction::SendAction(
 	not_null<Data::Thread*> thread,
 	SendOptions options)
@@ -44,10 +48,11 @@ SendAction::SendAction(
 }
 
 SendOptions DefaultSendWhenOnlineOptions() {
-	return {
-		.scheduled = kScheduledUntilOnlineTimestamp,
-		.silent = base::IsCtrlPressed(),
-	};
+	auto result = SendOptions{ .scheduled = kScheduledUntilOnlineTimestamp };
+	if (base::IsCtrlPressed()) {
+		result.silent = true;
+	}
+	return result;
 }
 
 TimeId RequestScheduleDate(const SendOptions &options) {
