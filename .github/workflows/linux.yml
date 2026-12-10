@@ -18,6 +18,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tagname: ${{ steps.tagname.outputs.tagname }}
     env:
@@ -46,18 +48,26 @@ jobs:
           submodules: recursive
           ref: ${{ env.TAGNAME }}
 
-      - name: Pull Docker
+      - name: Docker image build.
         run: |
-          docker pull ghcr.io/telegramdesktop/tdesktop/centos_env
-          docker tag ghcr.io/telegramdesktop/tdesktop/centos_env $IMAGE_TAG
+          sudo apt update
+          sudo apt install -y python3-jinja2
+          cd Telegram/build/docker/centos_env
+          DEBUG= LTO= /usr/bin/python3 gen_dockerfile.py > $RUNNER_TEMP/Dockerfile
+          for attempt in 1 2 3; do
+            docker build -t $IMAGE_TAG - < $RUNNER_TEMP/Dockerfile && exit 0
+            docker builder prune -f --filter type=exec.cachemount
+            sleep 60
+          done
+          exit 1
 
       - name: TukiGram build
         run: |
           docker run --rm \
           -u $(id -u) \
-          -v $PWD:/usr/src/tdesktop \
+          -v $PWD:/usr/src/materialgram \
           $IMAGE_TAG \
-          /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
+          /usr/src/materialgram/Telegram/build/docker/centos_env/build.sh \
           -D CMAKE_CONFIGURATION_TYPES=Release \
           -D CMAKE_INSTALL_PREFIX="/usr" \
           -D TDESKTOP_API_ID=${{ secrets.API_ID }} \
@@ -79,10 +89,12 @@ jobs:
         with:
           name: ${{ env.TAGNAME }}
           tag_name: ${{ env.TAGNAME }}
-          token: ${{ secrets.PAT }}
+          token: ${{ secrets.PAT || github.token }}
+          draft: true
           files: out/install/tukigram-${{ env.TAGNAME }}.tar.zst
 
   trigger-workflow:
+    if: github.repository_owner == 'materialgram'
     runs-on: ubuntu-latest
     needs: build
     steps:
