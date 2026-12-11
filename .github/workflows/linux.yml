@@ -85,6 +85,7 @@ jobs:
           path: out/install/tukigram-${{ env.TAGNAME }}.tar.zst
 
       - name: Upload artifact to Release
+        if: startsWith(env.TAGNAME, 'v')
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ env.TAGNAME }}
