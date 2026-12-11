@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/mime_type.h"
 #include "editor/photo_editor_common.h"
+#include "editor/video/video_editor_common.h"
 #include "lottie/lottie_single_player.h"
 #include "ui/chat/attach/attach_prepare.h"
 
@@ -32,18 +33,21 @@ SingleMediaPreview *SingleMediaPreview::Create(
 		hasModifications = !image->modifications.empty();
 	} else if (const auto video = std::get_if<PreparedFileInformation::Video>(
 			&file.information->media)) {
+		const auto geometry = file.sendAsRound
+			? Editor::RoundVideoModifications(
+				video->modifications,
+				video->thumbnail.size(),
+				video->duration).geometry
+			: video->modifications.geometry;
 		preview = file.videoCover
 			? file.videoCover->preview
-			: (video->thumbnail.isNull()
-				|| !video->modifications.geometry)
+			: (video->thumbnail.isNull() || !geometry)
 			? video->thumbnail
-			: Editor::ImageModified(
-				video->thumbnail,
-				video->modifications.geometry);
+			: Editor::ImageModified(video->thumbnail, geometry);
 		animated = true;
 		// The animated preview plays the file itself, which knows nothing
 		// about the crop or the rotation, so show the edited frame instead.
-		animationPreview = video->isGifv && !video->modifications.geometry;
+		animationPreview = video->isGifv && !geometry;
 	}
 	if (preview.isNull()) {
 		return nullptr;
@@ -67,7 +71,11 @@ SingleMediaPreview *SingleMediaPreview::Create(
 	result->setCanShowHighQualityBadge(file.canUseHighQualityPhoto());
 	result->setCanShowAnimatedBadge(file.hasAnimatedEditScene()
 		&& !file.hasAudioEditScene());
-	result->setVideoQuality(file.videoQuality());
+	if (file.sendAsRound) {
+		result->makeRound();
+	} else {
+		result->setVideoQuality(file.videoQuality());
+	}
 	return result;
 }
 

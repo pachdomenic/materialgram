@@ -1550,6 +1550,11 @@ void SendFilesBox::initSendWay() {
 		const auto hidden = [&] {
 			return _caption->isHidden();
 		};
+		if (!value.sendImagesAsPhotos()) {
+			for (auto &file : _list.files) {
+				file.sendAsRound = false;
+			}
+		}
 		const auto was = hidden();
 		updateCaptionVisibility();
 		updateEmojiPanelGeometry();
@@ -1597,7 +1602,8 @@ void SendFilesBox::generatePreviewFrom(int fromBlock) {
 	for (auto i = fromItem, till = int(_list.files.size()); i != till; ++i) {
 		const auto type = _list.files[i].type;
 		// A video turned into a GIF leaves the album when it is sent.
-		const auto separate = _list.files[i].sendsVideoAsGif();
+		const auto separate = _list.files[i].sendsVideoAsGif()
+			|| _list.files[i].sendAsRound;
 		if (albumStart >= 0) {
 			const auto albumCount = (i - albumStart);
 			if ((type == Type::File)
@@ -1661,7 +1667,13 @@ void SendFilesBox::pushBlock(int from, int till) {
 
 		auto done = [=](bool ok) {
 			if (ok) {
-				refreshAllAfterChanges(from);
+				refreshAllAfterChanges(from, [&] {
+					for (auto &file : _list.files) {
+						if (file.sendAsRound && !file.canSendAsRound()) {
+							file.sendAsRound = false;
+						}
+					}
+				});
 			}
 		};
 		if (_list.files[index].canEditVideo()) {
@@ -1839,6 +1851,32 @@ void SendFilesBox::pushBlock(int from, int till) {
 			entry.videoCover = nullptr;
 		});
 	};
+	const auto toggleRound = [=](int index) {
+		applyBlockChanges();
+
+		using Video = Ui::PreparedFileInformation::Video;
+		const auto &file = _list.files[index];
+		const auto &video = v::get<Video>(file.information->media);
+		const auto &mods = video.modifications;
+		const auto trimmed = Editor::RoundVideoModifications(
+			mods,
+			video.thumbnail.size(),
+			video.duration).till != mods.till;
+		if (!file.sendAsRound && trimmed) {
+			showToast(tr::lng_send_video_message_trimmed(tr::now));
+		}
+
+		refreshAllAfterChanges(from, [&] {
+			auto &file = _list.files[index];
+			file.sendAsRound = !file.sendAsRound;
+			if (file.sendAsRound) {
+				file.spoiler = false;
+				file.ttlSeconds = 0;
+				file.videoCover = nullptr;
+			}
+		});
+		setInnerFocus();
+	};
 	const auto renameFile = [=](int fileIndex) {
 		if (fileIndex < 0 || fileIndex >= _list.files.size()) {
 			return;
@@ -1887,11 +1925,11 @@ void SendFilesBox::pushBlock(int from, int till) {
 			replaceAttachment(fileIndex);
 		}, &st::menuIconReplace);
 		const auto onlyOne = (_limits & SendFilesAllow::OnlyOne);
-		const auto allowsSingleVoice = !onlyOne
+		const auto allowsSingle = !onlyOne
 			|| (_list.files.size() == 1 && !_preparing);
 		using Restriction = ChatRestriction;
 		const auto canEnableVoice = (_limits & SendFilesAllow::Voice)
-			&& allowsSingleVoice
+			&& allowsSingle
 			&& !Data::RestrictionError(
 				_toPeer,
 				Restriction::SendVoiceMessages);
@@ -1913,6 +1951,21 @@ void SendFilesBox::pushBlock(int from, int till) {
 				wasVoice);
 		}
 		const auto compressed = _sendWay.current().sendImagesAsPhotos();
+		const auto canEnableRound = compressed
+			&& allowsSingle
+			&& !hasPrice()
+			&& file.canSendAsRound()
+			&& !Data::RestrictionError(
+				_toPeer,
+				Restriction::SendVideoMessages);
+		if (file.sendAsRound || canEnableRound) {
+			Menu::AddCheckedAction(
+				state->menu.get(),
+				tr::lng_send_as_video_message(tr::now),
+				[=] { toggleRound(fileIndex); },
+				&st::menuIconVideoChat,
+				file.sendAsRound);
+		}
 		const auto canOpenPhotoEditor = compressed
 			&& (file.type == Ui::PreparedFile::Type::Photo);
 		const auto canOpenVideoEditor = compressed && file.canEditVideo();
@@ -1963,6 +2016,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 					&st::menuIconCaptionShow);
 		}
 		const auto canToggleSpoiler = !hasPrice()
+			&& !file.sendAsRound
 			&& _sendWay.current().sendImagesAsPhotos()
 			&& (file.type == Ui::PreparedFile::Type::Photo
 				|| file.type == Ui::PreparedFile::Type::Video);
@@ -1984,6 +2038,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 		}
 		const auto ttlUser = _toPeer->asUser();
 		const auto canSetTtl = !hasPrice()
+			&& !file.sendAsRound
 			&& (_sendType == Api::SendType::Normal)
 			&& _sendWay.current().sendImagesAsPhotos()
 			&& (file.type == Ui::PreparedFile::Type::Photo
@@ -2071,6 +2126,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 				&st::menuIconTTL);
 		}
 		const auto canEditCover = file.isVideoFile()
+			&& !file.sendAsRound
 			&& (_toPeer->isBroadcast()
 				|| _toPeer->isMegagroup()
 				|| _toPeer->isChat()
@@ -2925,6 +2981,19 @@ void SendFilesBox::send(
 			return;
 		}
 	}
+	if (ranges::any_of(_list.files, &Ui::PreparedFile::sendAsRound)) {
+		if ((_limits & SendFilesAllow::OnlyOne)
+			&& !_list.canBeSentInSlowmode()) {
+			showToast(tr::lng_slowmode_no_many(tr::now));
+			return;
+		}
+		if (const auto error = Data::RestrictionError(
+				_toPeer,
+				ChatRestriction::SendVideoMessages)) {
+			Data::ShowSendErrorToast(_show, _toPeer, error);
+			return;
+		}
+	}
 
 	for (auto &item : _list.files) {
 		item.spoiler = false;
@@ -2981,6 +3050,10 @@ void SendFilesBox::send(
 
 		Assert(_list.filesToProcess.empty());
 
+		// Video messages have no caption, so return the text to the chat.
+		const auto returnText = !_list.files.empty()
+			&& _list.files.back().sendAsRound;
+
 		auto groupsWay = way;
 		if (ranges::any_of(_list.files, &Ui::PreparedFile::ttlSeconds)) {
 			groupsWay.setGroupFiles(false);
@@ -3008,6 +3081,13 @@ void SendFilesBox::send(
 		}
 
 		_confirmedCallback(std::move(bundle), options, _replyTo);
+
+		if (returnText) {
+			const auto text = _caption->getTextWithTags();
+			if (!text.text.isEmpty()) {
+				_textWithTagsRequests.fire_copy(text);
+			}
+		}
 	}
 	closeBox();
 }

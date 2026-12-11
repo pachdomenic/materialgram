@@ -42,6 +42,7 @@ public:
 	void setCanShowAnimatedBadge(bool value);
 	void setVideoQuality(int quality);
 	void setTtlSeconds(crl::time ttlSeconds);
+	void makeRound();
 	[[nodiscard]] bool hasSpoiler() const;
 	[[nodiscard]] bool canHaveSpoiler() const;
 
@@ -84,6 +85,7 @@ private:
 	int _previewHeight = 0;
 
 	std::unique_ptr<SpoilerAnimation> _spoiler;
+	bool _round = false;
 	bool _modifyAllowed = false;
 	bool _canShowHighQualityBadge = false;
 	bool _canShowAnimatedBadge = false;

@@ -94,6 +94,12 @@ void AbstractSingleMediaPreview::setTtlSeconds(crl::time ttlSeconds) {
 	update();
 }
 
+void AbstractSingleMediaPreview::makeRound() {
+	_round = true;
+	_preview = PixmapFromImage(Images::Circle(_preview.toImage()));
+	update();
+}
+
 bool AbstractSingleMediaPreview::hasSpoiler() const {
 	return _spoiler != nullptr;
 }
@@ -233,6 +239,14 @@ void AbstractSingleMediaPreview::paintEvent(QPaintEvent *e) {
 				0,
 				width() - padding.right() - padding.left(),
 				height(),
+				_st.files.confirmBg);
+		}
+		if (_round) {
+			p.fillRect(
+				_previewLeft,
+				_previewTop,
+				_previewWidth,
+				_previewHeight,
 				_st.files.confirmBg);
 		}
 	}

@@ -92,6 +92,7 @@ struct PreparedFile {
 
 	[[nodiscard]] bool canBeInAlbumType(AlbumType album) const;
 	[[nodiscard]] bool canSendAsVoice() const;
+	[[nodiscard]] bool canSendAsRound() const;
 	[[nodiscard]] AlbumType albumType(bool sendImagesAsPhotos) const;
 	[[nodiscard]] bool isSticker() const;
 	[[nodiscard]] bool isVideoFile() const;
@@ -122,6 +123,7 @@ struct PreparedFile {
 	crl::time ttlSeconds = 0;
 	bool spoiler = false;
 	bool sendAsVoice = false;
+	bool sendAsRound = false;
 	bool selected = false;
 	bool sendLargePhotos = false;
 	std::shared_ptr<Media::Encode::Job> animationJob;

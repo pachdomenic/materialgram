@@ -817,8 +817,6 @@ void FileLoadTask::process(ProcessArgs &&args) {
 			return;
 		}
 
-		Assert(!isRound);
-
 		filesize = info.size();
 		filename = info.fileName();
 		if (!_information) {
@@ -955,7 +953,7 @@ void FileLoadTask::process(ProcessArgs &&args) {
 	auto photo = MTP_photoEmpty(MTP_long(0));
 	auto document = MTP_documentEmpty(MTP_long(0));
 
-	if (isRound) {
+	if (isRound && !_information) {
 		_information = readMediaInformation(u"video/mp4"_q);
 		if (auto video = std::get_if<Ui::PreparedFileInformation::Video>(
 			&_information->media)) {
@@ -1025,13 +1023,19 @@ void FileLoadTask::process(ProcessArgs &&args) {
 		} else if (auto video = std::get_if<Ui::PreparedFileInformation::Video>(
 				&_information->media)) {
 			isVideo = true;
+			if (isRound) {
+				video->modifications = Editor::RoundVideoModifications(
+					std::move(video->modifications),
+					video->thumbnail.size(),
+					video->duration);
+			}
 			auto coverWidth = video->thumbnail.width();
 			auto coverHeight = video->thumbnail.height();
 			auto realSeconds = video->duration / 1000.;
 			const auto gif = video->modifications.gif && !_forceFile;
 			// WHY: a soundless source sent as a video gets a silent track
 			// added, so the server still has to be told it has no sound.
-			const auto silent = gif || !video->hasAudio;
+			const auto silent = !isRound && (gif || !video->hasAudio);
 			// A GIF is sent as an animated mp4, so re-encode anything else.
 			const auto convertForGif = gif
 				&& (filemime != u"video/mp4"_q);
@@ -1043,6 +1047,7 @@ void FileLoadTask::process(ProcessArgs &&args) {
 				&& !_forceFile
 				&& !video->thumbnail.isNull()
 				&& (convert
+					|| isRound
 					|| Editor::VideoEdited(
 						video->modifications,
 						video->thumbnail.size(),
@@ -1051,7 +1056,11 @@ void FileLoadTask::process(ProcessArgs &&args) {
 				auto source = Editor::ComposeVideoSource(
 					_filepath,
 					video->modifications,
-					{},
+					{ .exactSize = (isRound
+						? QSize(
+							Editor::kRoundVideoSide,
+							Editor::kRoundVideoSide)
+						: QSize()) },
 					false);
 				source.bytes = _filepath.isEmpty() ? _content : QByteArray();
 				const auto target = Media::Encode::TranscodedSize(
@@ -1107,6 +1116,9 @@ void FileLoadTask::process(ProcessArgs &&args) {
 				}
 				if (silent) {
 					flags |= MTPDdocumentAttributeVideo::Flag::f_nosound;
+				}
+				if (isRound) {
+					flags |= MTPDdocumentAttributeVideo::Flag::f_round_message;
 				}
 				const auto startTs = _result->videoCoverOffset;
 				if (startTs > 0) {

@@ -6018,6 +6018,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_send_file" = "Send as a file";
 "lng_send_as_voice_message" = "Send as Voice Message";
 "lng_send_voice_file_failed" = "This file could not be sent as a voice message.";
+"lng_send_as_video_message" = "Send as Video Message";
+"lng_send_video_message_trimmed" = "Only the first minute will be sent. Edit the video to choose another part.";
 "lng_send_video" = "Send a video file";
 
 "lng_forward_choose" = "Forward to…";

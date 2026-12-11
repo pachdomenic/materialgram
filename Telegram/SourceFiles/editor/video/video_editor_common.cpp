@@ -45,6 +45,33 @@ bool VideoEdited(
 		|| ((modifications.till > 0) && (modifications.till < duration));
 }
 
+VideoModifications RoundVideoModifications(
+		VideoModifications modifications,
+		QSize dimensions,
+		crl::time duration) {
+	const auto full = QRect(QPoint(), dimensions);
+	auto &crop = modifications.geometry.crop;
+	const auto visible = crop.isValid() ? (crop & full) : full;
+	const auto area = visible.isEmpty() ? full : visible;
+	const auto side = std::min(area.width(), area.height());
+	crop = QRect(
+		area.x() + (area.width() - side) / 2,
+		area.y() + (area.height() - side) / 2,
+		side,
+		side);
+
+	const auto from = modifications.from;
+	const auto till = (modifications.till > 0)
+		? std::min(modifications.till, duration)
+		: duration;
+	if (till - from > kRoundVideoMaxDuration) {
+		modifications.till = from + kRoundVideoMaxDuration;
+	}
+	modifications.cover = from;
+	modifications.gif = false;
+	return modifications;
+}
+
 Media::Encode::VideoSource ComposeVideoSource(
 		const QString &path,
 		const VideoModifications &modifications,

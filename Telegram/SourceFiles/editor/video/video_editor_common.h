@@ -12,6 +12,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Editor {
 
+inline constexpr auto kRoundVideoSide = 400;
+inline constexpr auto kRoundVideoMaxDuration = 60 * crl::time(1000);
+
 struct VideoModifications {
 	PhotoModifications geometry;
 	crl::time from = 0;
@@ -51,6 +54,11 @@ struct VideoEditorData {
 	QSize dimensions,
 	crl::time duration,
 	bool hasAudio);
+
+[[nodiscard]] VideoModifications RoundVideoModifications(
+	VideoModifications modifications,
+	QSize dimensions,
+	crl::time duration);
 
 [[nodiscard]] Media::Encode::VideoSource ComposeVideoSource(
 	const QString &path,

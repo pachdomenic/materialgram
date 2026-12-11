@@ -175,6 +175,7 @@ void PaintMediaBadge(
 	auto groupType = AlbumType::None;
 	for (auto i = 0; i != int(files.size()); ++i) {
 		const auto fileGroupType = (files[i].sendAsVoice
+			|| files[i].sendAsRound
 			|| SendsAnimationAsGif(files[i])
 			|| files[i].sendsVideoAsGif())
 			? AlbumType::None
@@ -218,7 +219,7 @@ PreparedFile &PreparedFile::operator=(PreparedFile &&other) = default;
 PreparedFile::~PreparedFile() = default;
 
 bool PreparedFile::canBeInAlbumType(AlbumType album) const {
-	return !sendAsVoice && CanBeInAlbumType(type, album);
+	return !sendAsVoice && !sendAsRound && CanBeInAlbumType(type, album);
 }
 
 bool PreparedFile::canSendAsVoice() const {
@@ -232,6 +233,15 @@ bool PreparedFile::canSendAsVoice() const {
 	const auto song = std::get_if<PreparedFileInformation::Song>(
 		&information->media);
 	return song && song->isOggOpus;
+}
+
+bool PreparedFile::canSendAsRound() const {
+	if (!canEditVideo() || sendsVideoAsGif()) {
+		return false;
+	}
+	const auto video = std::get_if<PreparedFileInformation::Video>(
+		&information->media);
+	return !video->thumbnail.isNull();
 }
 
 bool PreparedFile::isSticker() const {
@@ -404,7 +414,8 @@ bool PreparedList::canBeSentInSlowmodeWith(const PreparedList &other) const {
 		return ranges::contains(all, type, &PreparedFile::type);
 	};
 	const auto hasNonGrouping = has(Type::None)
-		|| ranges::any_of(all, &PreparedFile::sendAsVoice);
+		|| ranges::any_of(all, &PreparedFile::sendAsVoice)
+		|| ranges::any_of(all, &PreparedFile::sendAsRound);
 	const auto hasPhotos = has(Type::Photo);
 	const auto hasFiles = has(Type::File);
 	const auto hasVideos = has(Type::Video);
@@ -433,7 +444,7 @@ bool PreparedList::canAddCaption(bool compress) const {
 		|| (!compress
 			&& last.information
 			&& Core::IsMimeSticker(last.information->filemime));
-	return !isSticker;
+	return !isSticker && !last.sendAsRound;
 }
 
 bool PreparedList::canMoveCaption(bool sendingAlbum, bool compress) const {
@@ -445,8 +456,9 @@ bool PreparedList::canMoveCaption(bool sendingAlbum, bool compress) const {
 		return (files.size() == 1);
 	}
 	for (const auto &file : files) {
-		if (file.type != PreparedFile::Type::Photo
-			&& file.type != PreparedFile::Type::Video) {
+		if (file.sendAsRound
+			|| (file.type != PreparedFile::Type::Photo
+				&& file.type != PreparedFile::Type::Video)) {
 			return false;
 		}
 	}
@@ -464,7 +476,7 @@ bool PreparedList::hasGroupOption(bool slowmode) const {
 	using Type = PreparedFile::Type;
 	auto lastType = Type::None;
 	for (const auto &file : files) {
-		if (file.sendAsVoice) {
+		if (file.sendAsVoice || file.sendAsRound) {
 			lastType = Type::None;
 			continue;
 		}
@@ -508,6 +520,9 @@ bool PreparedList::hasSticker() const {
 }
 
 bool PreparedList::hasSpoilerMenu(bool compress) const {
+	if (ranges::any_of(files, &PreparedFile::sendAsRound)) {
+		return false;
+	}
 	const auto allAreVideo = !ranges::any_of(files, [](const auto &f) {
 		using Type = Ui::PreparedFile::Type;
 		return (f.type != Type::Video);

@@ -4632,7 +4632,10 @@ void ApiWrap::sendFiles(
 		&& (ranges::any_of(list.files, &Ui::PreparedFile::ttlSeconds)
 			|| ranges::any_of(
 				list.files,
-				&Ui::PreparedFile::sendAsVoice))) {
+				&Ui::PreparedFile::sendAsVoice)
+			|| ranges::any_of(
+				list.files,
+				&Ui::PreparedFile::sendAsRound))) {
 		album = nullptr;
 	}
 	auto deletedReplyQuote = TakeQuoteOnlyReply(
@@ -4684,6 +4687,8 @@ void ApiWrap::sendFiles(
 			&& (file.type == Ui::PreparedFile::Type::Video);
 		const auto uploadType = file.sendAsVoice
 			? SendMediaType::Audio
+			: file.sendAsRound
+			? SendMediaType::Round
 			: uploadWithType;
 		auto fileTo = to;
 		if (file.ttlSeconds && !fileTo.options.scheduled) {
