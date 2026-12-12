@@ -77,9 +77,12 @@ jobs:
 
       - name: Create the pre-release.
         run: |
+          # The releases API rejects a bare commit as the target, so tag it first.
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$TAG" -f sha="${{ inputs.target }}"
           gh release create "$TAG" assets/* \
             --repo "$GITHUB_REPOSITORY" \
-            --target "${{ inputs.target }}" \
+            --verify-tag \
             --title "TukiGram $TAG" \
             --notes-file .github/prerelease-notes.md \
             --prerelease
