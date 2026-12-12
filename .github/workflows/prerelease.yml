@@ -1,0 +1,85 @@
+name: Pre-release from builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to create'
+        type: string
+        required: true
+      target:
+        description: 'Commit for the tag'
+        type: string
+        required: true
+      linux_run:
+        description: 'Linux run id'
+        type: string
+        required: true
+      windows_run:
+        description: 'Windows run id'
+        type: string
+        required: true
+      macos_run:
+        description: 'macOS run id'
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  prerelease:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Clone.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: .github/prerelease-notes.md
+          sparse-checkout-cone-mode: false
+
+      - name: Download Linux build.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.linux_run }}
+          github-token: ${{ github.token }}
+          path: dl/linux
+
+      - name: Download Windows build.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.windows_run }}
+          github-token: ${{ github.token }}
+          path: dl/windows
+
+      - name: Download macOS build.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.macos_run }}
+          github-token: ${{ github.token }}
+          path: dl/macos
+
+      - name: Package assets.
+        run: |
+          set -e
+          mkdir assets
+          find dl -maxdepth 3 | sort
+          cp "$(find dl/linux -name '*.tar.zst' | head -1)" "assets/tukigram-$TAG-linux-x64.tar.zst"
+          (cd "$(dirname "$(find dl/windows -name TukiGram.exe | head -1)")" && zip -9 -r "$GITHUB_WORKSPACE/assets/tukigram-$TAG-windows-x64.zip" .)
+          MAC="$(dirname "$(find dl/macos -maxdepth 3 -name TukiGram.app | head -1)")"
+          # Artifacts drop the executable bit, so restore it for Mach-O files.
+          find "$MAC" -type f -exec sh -c 'file -b "$1" | grep -q Mach-O && chmod +x "$1"' _ {} \;
+          (cd "$MAC" && zip -9 -r -y "$GITHUB_WORKSPACE/assets/tukigram-$TAG-macos.zip" .)
+          ls -la assets
+
+      - name: Create the pre-release.
+        run: |
+          gh release create "$TAG" assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "${{ inputs.target }}" \
+            --title "TukiGram $TAG" \
+            --notes-file .github/prerelease-notes.md \
+            --prerelease
